@@ -16,7 +16,7 @@ export const FormCierreDespacho = ({ despacho, onClose }) => {
 
     try {
       await axios.put(
-        `http://192.168.320/api/v1/despachos/${despacho.idDespacho}`,
+        `http://a24fc133e177f4d81a6ac50f7501c4f5-1038736810.us-east-1.elb.amazonaws.com:8081/api/v1/despachos/${despacho.idDespacho}`,
         jsonData,
         {
           headers:{
