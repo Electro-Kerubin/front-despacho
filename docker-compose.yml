@@ -1,0 +1,15 @@
+services:
+  despacho-frontend:
+    image: ${IMAGE_NAME:-rodribaeza/despacho-frontend}:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    networks:
+      - frontend-net
+
+networks:
+  frontend-net:
+    driver: bridge
