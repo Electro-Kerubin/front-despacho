@@ -91,8 +91,8 @@ jobs:
           #   VITE_DESPACHOS_API_URL=${{ secrets.VITE_DESPACHOS_API_URL }}
           #   VITE_VENTAS_API_URL=${{ secrets.VITE_VENTAS_API_URL }}
 
-  deploy:
-    name: Deploy a EKS
+  smoke-test:
+    name: Smoke Test en EC2 (docker-compose)
     needs: build-and-push
     runs-on: ubuntu-latest
     if: github.event_name == 'push'
@@ -100,24 +100,72 @@ jobs:
       - name: Checkout código
         uses: actions/checkout@v4
 
-      - name: Configurar credenciales AWS
-        uses: aws-actions/configure-aws-credentials@v4
+      - name: Copiar docker-compose.yml al host
+        uses: appleboy/scp-action@v0.1.7
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ secrets.AWS_REGION }}
+          host: ${{ secrets.HOST_FRONT }}
+          username: ${{ secrets.BASTION_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          source: "docker-compose.yml"
+          target: "~/smoke-test/despacho-frontend"
 
-      - name: Actualizar kubeconfig del clúster EKS
-        run: aws eks update-kubeconfig --name "${{ secrets.EKS_CLUSTER_NAME }}" --region "${{ secrets.AWS_REGION }}"
+      - name: Levantar contenedor y validar salud
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.HOST_FRONT }}
+          username: ${{ secrets.BASTION_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: |
+            set -e
+            cd ~/smoke-test/despacho-frontend
+            export IMAGE_NAME=${{ env.IMAGE_NAME }}
+            export IMAGE_TAG=${{ needs.build-and-push.outputs.image_tag }}
+            docker compose pull
+            docker compose up -d
+            echo "Esperando arranque del contenedor..."
+            sleep 10
+            # Ajusta el puerto según el Dockerfile/nginx definitivo
+            if curl -sf http://localhost:8080/ > /dev/null; then
+              echo "Smoke test OK: el frontend responde"
+            else
+              echo "Smoke test FALLÓ, logs del contenedor:"
+              docker compose logs
+              docker compose down
+              exit 1
+            fi
+            docker compose down
 
-      - name: Aplicar manifiestos base (Deployment/Service)
-        run: kubectl apply -f k8s/ -n ${{ env.NAMESPACE }}
+  deploy-eks:
+    name: Deploy a EKS (vía bastion SSH)
+    needs: [build-and-push, smoke-test]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push'
+    steps:
+      - name: Checkout código
+        uses: actions/checkout@v4
 
-      - name: Actualizar imagen del Deployment
-        run: |
-          kubectl set image deployment/${{ env.DEPLOYMENT_NAME }} \
-            ${{ env.DEPLOYMENT_NAME }}=${{ env.IMAGE_NAME }}:${{ needs.build-and-push.outputs.image_tag }} \
-            -n ${{ env.NAMESPACE }}
+      - name: Copiar manifiestos k8s/ al bastion
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.HOST_FRONT }}
+          username: ${{ secrets.BASTION_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          source: "k8s/*"
+          target: "~/deploy/despacho-frontend"
+          strip_components: 1
 
-      - name: Verificar rollout
-        run: kubectl rollout status deployment/${{ env.DEPLOYMENT_NAME }} -n ${{ env.NAMESPACE }} --timeout=180s
+      - name: Aplicar manifiestos y actualizar imagen vía SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.HOST_FRONT }}
+          username: ${{ secrets.BASTION_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          envs: NAMESPACE,DEPLOYMENT_NAME,IMAGE_NAME
+          script: |
+            set -e
+            aws eks update-kubeconfig --name "${{ secrets.EKS_CLUSTER_NAME }}" --region "${{ secrets.AWS_REGION }}"
+            kubectl apply -f ~/deploy/despacho-frontend -n ${{ env.NAMESPACE }}
+            kubectl set image deployment/${{ env.DEPLOYMENT_NAME }} \
+              ${{ env.DEPLOYMENT_NAME }}=${{ env.IMAGE_NAME }}:${{ needs.build-and-push.outputs.image_tag }} \
+              -n ${{ env.NAMESPACE }}
+            kubectl rollout status deployment/${{ env.DEPLOYMENT_NAME }} -n ${{ env.NAMESPACE }} --timeout=180s
