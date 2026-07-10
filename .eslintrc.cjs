@@ -13,9 +13,18 @@ module.exports = {
   plugins: ['react-refresh'],
   rules: {
     'react/jsx-no-target-blank': 'off',
+    // Proyecto no adopta PropTypes; se documenta el contrato de props
+    // vía JSDoc/uso en vez de prop-types.
+    'react/prop-types': 'off',
     'react-refresh/only-export-components': [
       'warn',
       { allowConstantExport: true },
     ],
   },
+  overrides: [
+    {
+      files: ['*.config.js', '.eslintrc.cjs'],
+      env: { node: true },
+    },
+  ],
 }
